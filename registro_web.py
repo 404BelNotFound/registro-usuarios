@@ -1,11 +1,5 @@
-"""
-Servidor Web de Registro de Usuarios para Autoreserva UNSAAC.
-- Verificación en tiempo real contra la API de autenticación de la UNSAAC.
-- Guarda en usuarios.csv evitando duplicados.
-- Preparado para ejecutarse localmente o 24/7 en la nube.
-"""
-
 import csv
+import os
 import threading
 from pathlib import Path
 import httpx
@@ -50,14 +44,14 @@ def obtener_codigos_registrados() -> set[str]:
 async def verificar_credenciales_unsaac(codigo: str, password: str) -> tuple[bool, str]:
     """Consulta la API oficial de la UNSAAC para validar usuario y contraseña."""
     try:
-        async with httpx.AsyncClient(timeout=7.0, verify=True) as client:
+        async with httpx.AsyncClient(timeout=7.0, verify=False) as client:
             r = await client.post(
                 f"{API_AUTH}/autenticaralumno",
                 json={"username": codigo, "password": password},
             )
             if r.status_code == 200:
                 data = r.json()
-                if data.get("token"):
+                if data.get("token") or data.get("tokenJwt"):
                     return True, "Credenciales válidas"
                 return False, "El portal no entregó un token de acceso válido."
             elif r.status_code in (400, 401, 403):
@@ -108,19 +102,19 @@ async def registrar_usuario(datos: SolicitudRegistro):
         inicializar_csv()
         codigos_existentes = obtener_codigos_registrados()
 
-        # 1. Comprobar si ya existe
-        if datos.codigo in codigos_existentes:
-            raise HTTPException(
-                status_code=400,
-                detail=f"El código {datos.codigo} ya se encuentra registrado. No es necesario volver a ingresarlo."
-            )
+    # 1. Comprobar si ya existe
+    if datos.codigo in codigos_existentes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El código {datos.codigo} ya se encuentra registrado. No es necesario volver a ingresarlo.",
+        )
 
     # 2. Verificación directa contra la UNSAAC
     valido, mensaje_error = await verificar_credenciales_unsaac(datos.codigo, datos.password)
     if not valido:
         raise HTTPException(
             status_code=401,
-            detail=f"Verificación fallida: {mensaje_error}"
+            detail=f"Verificación fallida: {mensaje_error}",
         )
 
     # 3. Guardar en usuarios.csv
@@ -139,14 +133,92 @@ async def registrar_usuario(datos: SolicitudRegistro):
 
 @app.get("/descargar-csv")
 def descargar_csv():
-    """Permite descargar el archivo de usuarios acumulado si el servidor está en la nube."""
+    """Descarga el archivo usuarios.csv generado."""
     if not RUTA_CSV.exists():
         raise HTTPException(status_code=404, detail="Archivo usuarios.csv no encontrado.")
     return FileResponse(
         path=RUTA_CSV,
         filename="usuarios.csv",
-        media_type="text/csv"
+        media_type="text/csv",
     )
+
+
+@app.get("/ver", response_class=HTMLResponse)
+def ver_usuarios():
+    """Muestra la lista de alumnos registrados en una tabla web en tiempo real."""
+    if not RUTA_CSV.exists():
+        return "<h2 style='color:white;text-align:center;'>Aún no hay usuarios registrados.</h2>"
+
+    filas_html = ""
+    total = 0
+    with open(RUTA_CSV, "r", encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        for i, fila in enumerate(reader):
+            if i == 0 or not fila:
+                continue
+            total += 1
+            codigo = fila[0].strip()
+            nombre = fila[2].strip() if len(fila) > 2 else "Sin nombre"
+            filas_html += f"""
+            <tr>
+                <td style='padding: 10px; border-bottom: 1px solid #334155; text-align: center; color: #94a3b8;'>{total}</td>
+                <td style='padding: 10px; border-bottom: 1px solid #334155; font-weight: 600; color: #38bdf8;'>{codigo}</td>
+                <td style='padding: 10px; border-bottom: 1px solid #334155; color: #cbd5e1;'>{nombre}</td>
+            </tr>
+            """
+
+    return f"""
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Panel de Alumnos Registrados</title>
+        <style>
+            * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+            body {{ background: #0f172a; color: #f8fafc; padding: 24px 16px; min-height: 100vh; }}
+            .container {{ max-width: 650px; margin: 0 auto; background: #1e293b; border-radius: 16px; padding: 24px; border: 1px solid #334155; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }}
+            .header {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; padding-bottom: 16px; margin-bottom: 16px; }}
+            h1 {{ font-size: 1.25rem; color: #fff; }}
+            .badge {{ background: rgba(56, 189, 248, 0.2); color: #38bdf8; padding: 4px 12px; border-radius: 20px; font-weight: bold; font-size: 0.9rem; border: 1px solid rgba(56, 189, 248, 0.3); }}
+            table {{ width: 100%; border-collapse: collapse; margin-top: 10px; }}
+            th {{ background: #0f172a; color: #94a3b8; font-size: 0.8rem; text-transform: uppercase; padding: 10px; text-align: left; }}
+            th:first-child {{ text-align: center; border-top-left-radius: 8px; }}
+            th:last-child {{ border-top-right-radius: 8px; }}
+            .actions {{ margin-top: 24px; display: flex; gap: 10px; }}
+            .btn {{ flex: 1; text-align: center; padding: 12px; border-radius: 8px; font-weight: 600; text-decoration: none; font-size: 0.9rem; transition: 0.2s; }}
+            .btn-download {{ background: #10b981; color: #022c22; }}
+            .btn-download:hover {{ background: #059669; color: #fff; }}
+            .btn-reg {{ background: #334155; color: #f8fafc; }}
+            .btn-reg:hover {{ background: #475569; }}
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <div class="header">
+                <h1>Usuarios Registrados</h1>
+                <span class="badge">Total: {total}</span>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 50px;">#</th>
+                        <th style="width: 140px;">Código</th>
+                        <th>Nombre / Apodo</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {filas_html if total > 0 else '<tr><td colspan="3" style="text-align:center; padding:20px; color:#64748b;">No hay alumnos registrados aún.</td></tr>'}
+                </tbody>
+            </table>
+            <div class="actions">
+                <a href="/descargar-csv" class="btn btn-download">📥 Descargar CSV</a>
+                <a href="/" class="btn btn-reg">➕ Registrar Otro</a>
+            </div>
+        </div>
+    </body>
+    </html>
+    """
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -159,7 +231,7 @@ def index():
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Registro Autoreserva Comedor UNSAAC</title>
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         body {
             background: #0f172a;
             color: #f8fafc;
@@ -307,7 +379,6 @@ def index():
             e.preventDefault();
             const btn = document.getElementById('btnSubmit');
             const alertBox = document.getElementById('alertBox');
-            
             const codigo = document.getElementById('codigo').value.trim();
             const password = document.getElementById('password').value.trim();
             const nombre = document.getElementById('nombre').value.trim();
@@ -362,7 +433,6 @@ def index():
 
 
 if __name__ == "__main__":
-    import os
     puerto = int(os.environ.get("PORT", 8080))
     print(f"Servidor web iniciado en el puerto {puerto}")
-    uvicorn.run(app, host="0.0.0.0", port=puerto)
+    uvicorn.run("registro_web:app", host="0.0.0.0", port=puerto)
