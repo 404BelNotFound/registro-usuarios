@@ -14,9 +14,8 @@ API_AUTH = "https://ccsvc1.unsaac.edu.pe:8000/api"
 # ==============================================================================
 # PEGA AQUÍ TUS DATOS DE SUPABASE
 # ==============================================================================
-SUPABASE_URL = "https://sb_publishable_dddOMY-Am9HBDyitMxylpw_Bvfcxp5G.supabase.co"  # Tu Project URL
-SUPABASE_KEY = "https://itmlzaufbcsanlmrfquo.supabase.co/rest/v1/"                     # Tu clave (sb_publishable_... o sb_secret_...)
-
+SUPABASE_URL = "https://itmlzaufbcsanlmrfquo.supabase.co"
+SUPABASE_KEY = "sb_publishable_dddOMY-Am9HBDyitMxylpw_Bvfcxp5G"
 # Configuración CiberWariior
 NUMERO_WHATSAPP = "51943069184"  # Tu número con prefijo 51
 COSTO_SERVICIO = "10.00"
