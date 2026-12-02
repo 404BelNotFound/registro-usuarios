@@ -1,54 +1,98 @@
 import csv
+import io
 import os
-import threading
-from pathlib import Path
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, field_validator
 import uvicorn
 
-app = FastAPI(title="CiberWariior - Terminal de Autoreserva")
+app = FastAPI(title="CiberWariior - Terminal Supabase Core")
 
-RUTA_CSV = Path(__file__).resolve().parent / "usuarios.csv"
-LOCK_CSV = threading.Lock()
 API_AUTH = "https://ccsvc1.unsaac.edu.pe:8000/api"
 
 # ==============================================================================
-# CONFIGURA AQUÍ TU NÚMERO DE WHATSAPP (Código Perú 51 + tus 9 dígitos)
-# Ejemplo: "51984123456"
+# PEGA AQUÍ TUS DATOS DE SUPABASE (PASO 3.1)
 # ==============================================================================
-NUMERO_WHATSAPP = "51943069184" 
+SUPABASE_URL = "https://itmlzaufbcsanlmrfquo.supabase.co/rest/v1/"  # Tu Project URL
+SUPABASE_KEY = "sb_publishable_dddOMY-Am9HBDyitMxylpw_Bvfcxp5G"             # Tu anon public key
+
+# Configuración CiberWariior
+NUMERO_WHATSAPP = "51943069184"  # Reemplaza con tu celular real (51 + 9 dígitos)
 COSTO_SERVICIO = "10.00"
 
+# Cabeceras para conectar con Supabase
+HEADERS_SUPABASE = {
+    "apikey": SUPABASE_KEY,
+    "Authorization": f"Bearer {SUPABASE_KEY}",
+    "Content-Type": "application/json",
+    "Prefer": "return=representation"
+}
 
-def inicializar_csv():
-    if not RUTA_CSV.exists() or RUTA_CSV.stat().st_size == 0:
-        with open(RUTA_CSV, "w", encoding="utf-8", newline="") as f:
-            f.write("codigo,password,nombre\n")
+
+# ==========================
+# FUNCIONES SUPABASE REST
+# ==========================
+
+async def obtener_alumnos_supabase() -> list[dict]:
+    """Descarga todos los alumnos registrados desde Supabase."""
+    url = f"{SUPABASE_URL}/rest/v1/usuarios?select=codigo,password,nombre"
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.get(url, headers=HEADERS_SUPABASE)
+            if r.status_code == 200:
+                return r.json()
+    except Exception as e:
+        print(f"Error consultando Supabase: {e}")
+    return []
 
 
-inicializar_csv()
+async def alumno_existe_en_supabase(codigo: str) -> bool:
+    """Verifica en milisegundos si un código ya está registrado."""
+    url = f"{SUPABASE_URL}/rest/v1/usuarios?codigo=eq.{codigo}&select=codigo"
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(url, headers=HEADERS_SUPABASE)
+            if r.status_code == 200:
+                data = r.json()
+                return len(data) > 0
+    except Exception as e:
+        print(f"Error verificando duplicado: {e}")
+    return False
 
 
-def obtener_codigos_registrados() -> set[str]:
-    if not RUTA_CSV.exists():
-        return set()
-    codigos = set()
-    with open(RUTA_CSV, "r", encoding="utf-8-sig") as f:
-        reader = csv.reader(f)
-        for i, fila in enumerate(reader):
-            if i == 0 or not fila:
-                continue
-            cod = fila[0].strip()
-            if cod:
-                codigos.add(cod)
-    return codigos
+async def guardar_alumno_supabase(codigo: str, password: str, nombre: str) -> bool:
+    """Inserta al nuevo alumno en la base de datos de Supabase."""
+    url = f"{SUPABASE_URL}/rest/v1/usuarios"
+    payload = {
+        "codigo": codigo,
+        "password": password,
+        "nombre": nombre
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.post(url, json=payload, headers=HEADERS_SUPABASE)
+            return r.status_code in (200, 201)
+    except Exception as e:
+        print(f"Error guardando en Supabase: {e}")
+        return False
+
+
+async def eliminar_alumno_supabase(codigo: str) -> bool:
+    """Elimina al alumno de Supabase por su código."""
+    url = f"{SUPABASE_URL}/rest/v1/usuarios?codigo=eq.{codigo}"
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.delete(url, headers=HEADERS_SUPABASE)
+            return r.status_code in (200, 204)
+    except Exception as e:
+        print(f"Error eliminando de Supabase: {e}")
+        return False
 
 
 async def verificar_credenciales_unsaac(codigo: str, password: str) -> tuple[bool, str]:
     try:
-        async with httpx.AsyncClient(timeout=7.0, verify=False) as client:
+        async with httpx.AsyncClient(timeout=8.0, verify=False) as client:
             r = await client.post(
                 f"{API_AUTH}/autenticaralumno",
                 json={"username": codigo, "password": password},
@@ -56,23 +100,23 @@ async def verificar_credenciales_unsaac(codigo: str, password: str) -> tuple[boo
             if r.status_code == 200:
                 data = r.json()
                 if data.get("token") or data.get("tokenJwt"):
-                    return True, "Credenciales certificadas por la universidad."
-                return False, "El portal institucional denegó el token de sesión."
+                    return True, "Credenciales válidas."
+                return False, "El portal central denegó el token de sesión."
             elif r.status_code in (400, 401, 403):
-                return False, "Código institucional o contraseña incorrectos."
+                return False, "Código o contraseña incorrectos en el portal."
             elif r.status_code == 429:
-                return False, "Nodo UNSAAC saturado temporalmente. Reintenta en 1 min."
+                return False, "Portal saturado temporalmente. Reintenta en 1 min."
             else:
-                return False, f"Error imprevisto en el servidor universitario (HTTP {r.status_code})."
+                return False, f"Respuesta inesperada (HTTP {r.status_code})."
     except httpx.TimeoutException:
-        return False, "Tiempo de espera agotado con la plataforma UNSAAC."
+        return False, "Tiempo de espera agotado con la plataforma."
     except Exception as e:
-        return False, f"Fallo de conexión externa: {type(e).__name__}"
+        return False, f"Fallo de enlace externo: {type(e).__name__}"
 
 
 class SolicitudRegistro(BaseModel):
     codigo: str = Field(..., description="Código universitario de 6 dígitos")
-    password: str = Field(..., min_length=4, description="Contraseña institucional")
+    password: str = Field(..., min_length=1, description="Contraseña")
     nombre: str = Field(default="", description="Nombre o alias")
 
     @field_validator("codigo")
@@ -80,42 +124,41 @@ class SolicitudRegistro(BaseModel):
     def validar_codigo(cls, v: str) -> str:
         v = v.strip()
         if not v.isdigit() or len(v) != 6:
-            raise ValueError("El código debe contener obligatoriamente 6 dígitos numéricos.")
+            raise ValueError("El código debe contener exactamente 6 dígitos numéricos.")
         return v
 
     @field_validator("password")
     @classmethod
     def validar_password(cls, v: str) -> str:
-        v = v.strip()
-        if len(v) < 4:
-            raise ValueError("Contraseña demasiado corta.")
-        if "," in v or "\n" in v:
-            raise ValueError("La contraseña no puede poseer comas ni saltos de línea.")
+        if not v or len(v.strip()) == 0:
+            raise ValueError("La contraseña no puede estar vacía.")
         return v
 
     @field_validator("nombre")
     @classmethod
     def limpiar_nombre(cls, v: str) -> str:
-        v = v.strip().replace(",", " ").replace(";", " ")
-        return v[:35]
+        v = v.strip().replace("\n", " ").replace("\r", " ")
+        return v[:40]
 
 
 class SolicitudEliminar(BaseModel):
     codigo: str
 
 
+# ==========================
+# RUTAS DE LA API
+# ==========================
+
 @app.post("/api/registrar")
 async def registrar_usuario(datos: SolicitudRegistro):
-    with LOCK_CSV:
-        inicializar_csv()
-        codigos_existentes = obtener_codigos_registrados()
-
-    if datos.codigo in codigos_existentes:
+    # 1. Comprobar si ya existe en Supabase
+    if await alumno_existe_en_supabase(datos.codigo):
         raise HTTPException(
             status_code=400,
             detail=f"El código {datos.codigo} ya se encuentra cargado en el clúster.",
         )
 
+    # 2. Validar con UNSAAC
     valido, mensaje_error = await verificar_credenciales_unsaac(datos.codigo, datos.password)
     if not valido:
         raise HTTPException(
@@ -123,10 +166,14 @@ async def registrar_usuario(datos: SolicitudRegistro):
             detail=mensaje_error,
         )
 
-    with LOCK_CSV:
-        nombre_final = datos.nombre if datos.nombre else f"Alumno_{datos.codigo}"
-        with open(RUTA_CSV, "a", encoding="utf-8", newline="") as f:
-            f.write(f"{datos.codigo},{datos.password},{nombre_final}\n")
+    # 3. Guardar en Supabase
+    nombre_final = datos.nombre if datos.nombre else f"Alumno_{datos.codigo}"
+    guardado = await guardar_alumno_supabase(datos.codigo, datos.password, nombre_final)
+    if not guardado:
+        raise HTTPException(
+            status_code=500,
+            detail="Error al sincronizar con la base de datos Supabase.",
+        )
 
     return {
         "ok": True,
@@ -140,72 +187,52 @@ async def registrar_usuario(datos: SolicitudRegistro):
 @app.post("/api/eliminar")
 async def eliminar_usuario(datos: SolicitudEliminar):
     codigo = datos.codigo.strip()
-    with LOCK_CSV:
-        if not RUTA_CSV.exists():
-            raise HTTPException(status_code=404, detail="Archivo de datos no encontrado.")
-
-        filas_nuevas = []
-        encontrado = False
-        with open(RUTA_CSV, "r", encoding="utf-8-sig") as f:
-            reader = csv.reader(f)
-            for i, fila in enumerate(reader):
-                if not fila:
-                    continue
-                if i == 0 and "codigo" in fila[0].lower():
-                    filas_nuevas.append(fila)
-                    continue
-                if fila[0].strip() == codigo:
-                    encontrado = True
-                else:
-                    filas_nuevas.append(fila)
-
-        if not encontrado:
-            raise HTTPException(status_code=404, detail=f"El registro {codigo} no existe.")
-
-        with open(RUTA_CSV, "w", encoding="utf-8", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerows(filas_nuevas)
-
-    return {"ok": True, "mensaje": f"Alumno [{codigo}] desvinculado con éxito."}
+    ok = await eliminar_alumno_supabase(codigo)
+    if not ok:
+        raise HTTPException(status_code=500, detail="Fallo al eliminar de Supabase.")
+    return {"ok": True, "mensaje": f"Registro [{codigo}] retirado de la base de datos."}
 
 
 @app.get("/descargar-csv")
-def descargar_csv():
-    if not RUTA_CSV.exists():
-        raise HTTPException(status_code=404, detail="Archivo usuarios.csv vacío o inexistente.")
-    return FileResponse(
-        path=RUTA_CSV,
-        filename="usuarios.csv",
+async def descargar_csv():
+    """Descarga en vivo el usuarios.csv consultando Supabase."""
+    alumnos = await obtener_alumnos_supabase()
+    
+    output = io.StringIO()
+    writer = csv.writer(output, quoting=csv.QUOTE_MINIMAL)
+    writer.writerow(["codigo", "password", "nombre"])
+    
+    for a in alumnos:
+        writer.writerow([a.get("codigo", ""), a.get("password", ""), a.get("nombre", "")])
+        
+    csv_bytes = output.getvalue().encode("utf-8")
+    return Response(
+        content=csv_bytes,
         media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=usuarios.csv"}
     )
 
 
 @app.get("/ver", response_class=HTMLResponse)
-def ver_usuarios():
-    """Panel de administración CiberWariior."""
-    if not RUTA_CSV.exists():
-        return "<h2 style='color:#00f0ff;text-align:center;font-family:sans-serif;'>No hay registros aún.</h2>"
+async def ver_usuarios():
+    """Panel de administración CiberWariior conectado a Supabase."""
+    alumnos = await obtener_alumnos_supabase()
+    total = len(alumnos)
 
     filas_html = ""
-    total = 0
-    with open(RUTA_CSV, "r", encoding="utf-8-sig") as f:
-        reader = csv.reader(f)
-        for i, fila in enumerate(reader):
-            if i == 0 or not fila:
-                continue
-            total += 1
-            codigo = fila[0].strip()
-            nombre = fila[2].strip() if len(fila) > 2 else "Sin nombre"
-            filas_html += f"""
-            <tr id="fila-{codigo}">
-                <td style='padding: 12px 14px; border-bottom: 1px solid #1a2333; color: #64748b; font-family: "Share Tech Mono", monospace;'>#{total:02d}</td>
-                <td style='padding: 12px 14px; border-bottom: 1px solid #1a2333; font-weight: 700; color: #00f0ff; font-family: "Share Tech Mono", monospace;'>{codigo}</td>
-                <td style='padding: 12px 14px; border-bottom: 1px solid #1a2333; color: #f1f5f9; font-weight: 500;'>{nombre}</td>
-                <td style='padding: 12px 14px; border-bottom: 1px solid #1a2333; text-align: center;'>
-                    <button onclick="eliminarAlumno('{codigo}')" class="btn-del">DEL</button>
-                </td>
-            </tr>
-            """
+    for i, a in enumerate(alumnos, 1):
+        codigo = a.get("codigo", "")
+        nombre = a.get("nombre", "Sin nombre")
+        filas_html += f"""
+        <tr id="fila-{codigo}">
+            <td style='padding: 12px 14px; border-bottom: 1px solid #1e293b; color: #64748b; font-family: monospace;'>#{i:02d}</td>
+            <td style='padding: 12px 14px; border-bottom: 1px solid #1e293b; font-weight: 700; color: #38bdf8; font-family: monospace;'>{codigo}</td>
+            <td style='padding: 12px 14px; border-bottom: 1px solid #1e293b; color: #f1f5f9;'>{nombre}</td>
+            <td style='padding: 12px 14px; border-bottom: 1px solid #1e293b; text-align: center;'>
+                <button onclick="eliminarAlumno('{codigo}')" class="btn-del">DEL</button>
+            </td>
+        </tr>
+        """
 
     return f"""
     <!DOCTYPE html>
@@ -214,26 +241,25 @@ def ver_usuarios():
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>CiberWariior // Consola de Control</title>
-        <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
         <style>
-            * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: 'Share Tech Mono', monospace; }}
-            body {{ background: #050814; color: #f8fafc; padding: 30px 16px; min-height: 100vh; background-image: radial-gradient(circle at 50% 0%, rgba(0, 240, 255, 0.05) 0%, transparent 50%); }}
-            .container {{ max-width: 760px; margin: 0 auto; background: #0a1122; border-radius: 14px; padding: 26px; border: 1px solid #1a2333; box-shadow: 0 20px 40px rgba(0,0,0,0.8), 0 0 20px rgba(0,240,255,0.1); }}
-            .header {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1a2333; padding-bottom: 18px; margin-bottom: 20px; }}
-            .brand {{ font-family: 'Orbitron', sans-serif; font-size: 1.15rem; font-weight: 900; letter-spacing: 2px; color: #00f0ff; display: flex; align-items: center; gap: 8px; text-shadow: 0 0 10px rgba(0,240,255,0.3); }}
-            .badge-counter {{ background: rgba(0, 240, 255, 0.05); color: #00f0ff; padding: 5px 14px; border-radius: 20px; font-weight: 700; font-size: 0.85rem; border: 1px solid rgba(0, 240, 255, 0.3); font-family: 'Share Tech Mono', monospace; }}
+            * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; }}
+            body {{ background: #060911; color: #f8fafc; padding: 30px 16px; min-height: 100vh; }}
+            .container {{ max-width: 760px; margin: 0 auto; background: #0c1220; border-radius: 14px; padding: 26px; border: 1px solid #1e293b; box-shadow: 0 20px 40px rgba(0,0,0,0.8); }}
+            .header {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e293b; padding-bottom: 18px; margin-bottom: 20px; }}
+            .brand {{ font-size: 1.15rem; font-weight: 800; letter-spacing: 1.5px; color: #38bdf8; display: flex; align-items: center; gap: 8px; }}
+            .badge-counter {{ background: rgba(56, 189, 248, 0.1); color: #38bdf8; padding: 5px 14px; border-radius: 20px; font-weight: 700; font-size: 0.85rem; border: 1px solid rgba(56, 189, 248, 0.3); font-family: monospace; }}
             table {{ width: 100%; border-collapse: collapse; }}
-            th {{ background: #070c19; color: #64748b; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; padding: 12px 14px; text-align: left; }}
+            th {{ background: #10182b; color: #94a3b8; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 1px; padding: 12px 14px; text-align: left; }}
             th:first-child {{ border-top-left-radius: 8px; }}
             th:last-child {{ border-top-right-radius: 8px; text-align: center; }}
-            .btn-del {{ background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; font-weight: 700; transition: 0.2s; font-family: 'Share Tech Mono', monospace; }}
-            .btn-del:hover {{ background: #ef4444; color: #fff; box-shadow: 0 0 10px rgba(239,68,68,0.5); }}
+            .btn-del {{ background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; font-weight: 700; transition: 0.2s; }}
+            .btn-del:hover {{ background: #ef4444; color: #fff; }}
             .actions {{ margin-top: 24px; display: flex; gap: 12px; }}
-            .btn {{ flex: 1; text-align: center; padding: 12px; border-radius: 8px; font-weight: 700; text-decoration: none; font-size: 0.88rem; transition: 0.2s; font-family: 'Orbitron', sans-serif; letter-spacing: 1px; }}
-            .btn-download {{ background: rgba(0, 240, 255, 0.1); color: #00f0ff; border: 1px solid rgba(0, 240, 255, 0.4); }}
-            .btn-download:hover {{ background: #00f0ff; color: #000; box-shadow: 0 0 15px rgba(0,240,255,0.4); }}
-            .btn-reg {{ background: #1a2333; color: #cbd5e1; border: 1px solid #334155; }}
-            .btn-reg:hover {{ background: #27354f; color: #fff; }}
+            .btn {{ flex: 1; text-align: center; padding: 12px; border-radius: 8px; font-weight: 700; text-decoration: none; font-size: 0.88rem; transition: 0.2s; }}
+            .btn-download {{ background: #0284c7; color: #fff; border: 1px solid #38bdf8; }}
+            .btn-download:hover {{ background: #0369a1; }}
+            .btn-reg {{ background: #1e293b; color: #cbd5e1; border: 1px solid #334155; }}
+            .btn-reg:hover {{ background: #334155; }}
         </style>
     </head>
     <body>
@@ -241,7 +267,7 @@ def ver_usuarios():
             <div class="header">
                 <div class="brand">
                     <span>⚡ CIBERWARIIOR</span>
-                    <span style="font-size: 0.75rem; color: #64748b; font-weight: normal; font-family:'Share Tech Mono', monospace;">| PANEL MAESTRO V.2026</span>
+                    <span style="font-size: 0.75rem; color: #64748b; font-weight: normal;">| PANEL SUPABASE V.2026</span>
                 </div>
                 <span class="badge-counter">NODOS ACTIVOS: {total}</span>
             </div>
@@ -255,7 +281,7 @@ def ver_usuarios():
                     </tr>
                 </thead>
                 <tbody>
-                    {filas_html if total > 0 else '<tr><td colspan="4" style="text-align:center; padding:30px; color:#475569;">No hay inscripciones registradas en la base de datos.</td></tr>'}
+                    {filas_html if total > 0 else '<tr><td colspan="4" style="text-align:center; padding:30px; color:#475569;">No hay inscripciones registradas en Supabase.</td></tr>'}
                 </tbody>
             </table>
             <div class="actions">
@@ -299,20 +325,13 @@ def index():
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>CiberWariior • Protocolo de Reserva UNSAAC 2026</title>
-    
-    <!-- Fuentes futuristas -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
-
+    <title>CiberWariior • Protocolo de Gestión</title>
     <style>
         :root {
-            --bg: #050814;
-            --surface: rgba(10, 17, 34, 0.85);
-            --surface-border: #1a2333;
-            --primary: #00f0ff;
-            --primary-glow: rgba(0, 240, 255, 0.25);
+            --bg-deep: #030712;
+            --surface: rgba(11, 18, 33, 0.88);
+            --border: rgba(56, 189, 248, 0.2);
+            --primary: #38bdf8;
             --accent: #10b981;
             --danger: #ef4444;
             --text-main: #f8fafc;
@@ -323,432 +342,367 @@ def index():
             box-sizing: border-box;
             margin: 0;
             padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
             -webkit-tap-highlight-color: transparent;
         }
 
         body {
-            background-color: var(--bg);
-            background-image: 
-                linear-gradient(rgba(26, 35, 51, 0.3) 1px, transparent 1px),
-                linear-gradient(90deg, rgba(26, 35, 51, 0.3) 1px, transparent 1px),
-                radial-gradient(circle at 50% 0%, rgba(0, 240, 255, 0.1) 0%, transparent 60%);
-            background-size: 40px 40px, 40px 40px, 100% 100%;
+            background-color: var(--bg-deep);
             color: var(--text-main);
             min-height: 100vh;
             display: flex;
             align-items: center;
             justify-content: center;
             padding: 16px;
-            font-family: 'Share Tech Mono', monospace;
+            position: relative;
+            overflow-x: hidden;
         }
 
-        .terminal-wrapper {
+        #bgCanvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 0;
+            pointer-events: none;
+        }
+
+        .terminal-card {
             background: var(--surface);
             backdrop-filter: blur(16px);
             -webkit-backdrop-filter: blur(16px);
-            border: 1px solid var(--surface-border);
-            border-radius: 16px;
+            border: 1px solid var(--border);
+            border-radius: 20px;
             width: 100%;
             max-width: 440px;
-            padding: 28px 24px;
-            box-shadow: 0 25px 60px -12px rgba(0, 0, 0, 0.9), 0 0 30px rgba(0, 240, 255, 0.05);
+            padding: 30px 24px;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8), 0 0 30px rgba(56, 189, 248, 0.1);
             position: relative;
-            overflow: hidden;
+            z-index: 1;
         }
 
-        /* Línea superior de energía */
-        .terminal-wrapper::before {
+        .terminal-card::before {
             content: "";
             position: absolute;
             top: 0;
             left: 0;
             right: 0;
-            height: 2px;
-            background: linear-gradient(90deg, transparent, var(--primary), transparent);
-            animation: scan 3s infinite linear;
+            height: 3px;
+            background: linear-gradient(90deg, #0284c7, #38bdf8, #10b981);
+            border-radius: 20px 20px 0 0;
         }
 
-        /* Encabezado CiberWariiior */
-        .brand-header {
+        .header-section {
             text-align: center;
-            margin-bottom: 24px;
+            margin-bottom: 22px;
         }
 
-        .status-pill {
+        .status-badge {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
-            background: rgba(0, 240, 255, 0.05);
-            border: 1px solid rgba(0, 240, 255, 0.2);
-            padding: 6px 14px;
+            gap: 7px;
+            background: rgba(16, 185, 129, 0.1);
+            border: 1px solid rgba(16, 185, 129, 0.3);
+            padding: 4px 12px;
             border-radius: 9999px;
-            font-size: 0.75rem;
-            color: var(--primary);
-            letter-spacing: 1px;
-            margin-bottom: 12px;
+            font-size: 0.72rem;
+            color: #34d399;
+            letter-spacing: 0.8px;
+            margin-bottom: 10px;
             text-transform: uppercase;
-            box-shadow: 0 0 10px rgba(0, 240, 255, 0.1);
         }
 
-        .status-dot {
-            width: 8px;
-            height: 8px;
-            background: var(--primary);
+        .dot {
+            width: 6px;
+            height: 6px;
+            background: #10b981;
             border-radius: 50%;
-            box-shadow: 0 0 10px var(--primary);
-            animation: pulse 1.5s infinite;
+            box-shadow: 0 0 8px #10b981;
+            animation: pulse 2s infinite;
         }
 
         .brand-title {
-            font-family: 'Orbitron', sans-serif;
-            font-size: 1.8rem;
+            font-size: 1.7rem;
             font-weight: 900;
-            letter-spacing: 3px;
-            color: #fff;
+            letter-spacing: 2px;
+            background: linear-gradient(135deg, #ffffff 40%, #38bdf8 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
             text-transform: uppercase;
-            text-shadow: 0 0 15px var(--primary-glow);
-            margin-bottom: 4px;
         }
 
-        .brand-subtitle {
-            font-size: 0.8rem;
+        .brand-sub {
+            font-size: 0.78rem;
             color: var(--text-muted);
-            letter-spacing: 1px;
-            text-transform: uppercase;
+            letter-spacing: 0.6px;
+            margin-top: 3px;
         }
 
-        /* Formulario */
         .form-group {
-            margin-bottom: 18px;
-            position: relative;
+            margin-bottom: 16px;
         }
 
-        .field-label {
+        label {
             display: block;
-            font-size: 0.8rem;
-            font-weight: 700;
-            letter-spacing: 1px;
-            color: var(--primary);
+            font-size: 0.78rem;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+            color: #cbd5e1;
             margin-bottom: 6px;
             text-transform: uppercase;
         }
 
-        .input-box {
+        .input-wrapper {
             position: relative;
         }
 
         input {
             width: 100%;
-            background: rgba(5, 8, 20, 0.7);
-            border: 1px solid #22304a;
+            background: rgba(4, 8, 18, 0.8);
+            border: 1px solid #1e2c47;
             color: #fff;
-            padding: 13px 14px;
-            border-radius: 8px;
-            font-size: 1rem;
-            font-family: 'Share Tech Mono', monospace;
+            padding: 12px 14px;
+            border-radius: 10px;
+            font-size: 0.95rem;
             outline: none;
-            transition: all 0.3s ease;
+            transition: all 0.25s ease;
         }
 
         input:focus {
-            border-color: var(--primary);
-            box-shadow: 0 0 0 3px rgba(0, 240, 255, 0.15), inset 0 0 10px rgba(0, 240, 255, 0.05);
-            background: rgba(10, 17, 34, 0.9);
+            border-color: #38bdf8;
+            box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.15);
+            background: rgba(6, 11, 24, 0.95);
         }
 
-        .input-hint {
+        .field-info {
             display: flex;
             justify-content: space-between;
-            font-size: 0.7rem;
+            font-size: 0.72rem;
             color: #64748b;
-            margin-top: 5px;
-            letter-spacing: 0.5px;
+            margin-top: 4px;
         }
 
-        .pwd-toggle {
+        .toggle-btn {
             position: absolute;
             right: 12px;
             top: 50%;
             transform: translateY(-50%);
             background: transparent;
             border: none;
-            color: var(--primary);
+            color: #64748b;
             cursor: pointer;
             font-size: 0.75rem;
             font-weight: 700;
             padding: 4px 6px;
-            font-family: 'Orbitron', sans-serif;
-            opacity: 0.7;
-            transition: 0.2s;
         }
 
-        .pwd-toggle:hover {
-            opacity: 1;
-            text-shadow: 0 0 8px var(--primary);
+        .toggle-btn:hover {
+            color: #38bdf8;
         }
 
-        /* Botón de Enviar con efecto de escaneo */
         .btn-submit {
             width: 100%;
-            background: transparent;
-            border: 1px solid var(--primary);
-            color: var(--primary);
+            background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%);
+            border: 1px solid #38bdf8;
+            color: #fff;
             padding: 14px;
-            border-radius: 8px;
-            font-size: 0.95rem;
-            font-weight: 700;
-            font-family: 'Orbitron', sans-serif;
-            letter-spacing: 2px;
+            border-radius: 10px;
+            font-size: 0.92rem;
+            font-weight: 800;
+            letter-spacing: 1px;
             cursor: pointer;
             text-transform: uppercase;
-            transition: all 0.3s ease;
-            position: relative;
-            overflow: hidden;
-            margin-top: 10px;
-            box-shadow: 0 0 15px rgba(0, 240, 255, 0.1);
-        }
-
-        .btn-submit::before {
-            content: '';
-            position: absolute;
-            top: 0; left: -100%; width: 100%; height: 100%;
-            background: linear-gradient(90deg, transparent, rgba(0, 240, 255, 0.2), transparent);
-            transition: 0.5s;
-        }
-
-        .btn-submit:hover::before {
-            left: 100%;
+            transition: all 0.2s ease;
+            box-shadow: 0 8px 20px -4px rgba(2, 132, 199, 0.4);
+            margin-top: 8px;
         }
 
         .btn-submit:hover:not(:disabled) {
-            background: var(--primary);
-            color: #000;
-            box-shadow: 0 0 25px var(--primary-glow);
+            filter: brightness(1.15);
+            transform: translateY(-1px);
         }
 
         .btn-submit:disabled {
-            opacity: 0.5;
+            opacity: 0.55;
             cursor: not-allowed;
-            border-color: #64748b;
-            color: #64748b;
-            box-shadow: none;
+            transform: none;
         }
 
-        /* Consola de errores */
-        .console-status {
-            margin-top: 16px;
-            padding: 12px 14px;
+        .console-box {
+            margin-top: 14px;
+            padding: 11px 13px;
             border-radius: 8px;
-            font-size: 0.82rem;
+            font-size: 0.8rem;
             line-height: 1.4;
             display: none;
-            border-left: 3px solid transparent;
         }
 
         .status-error {
             background: rgba(239, 68, 68, 0.1);
-            border-left-color: var(--danger);
+            border: 1px solid rgba(239, 68, 68, 0.35);
             color: #fca5a5;
         }
 
         .status-warn {
             background: rgba(245, 158, 11, 0.1);
-            border-left-color: #f59e0b;
+            border: 1px solid rgba(245, 158, 11, 0.35);
             color: #fde68a;
         }
 
-        /* PANTALLA ÉXITO / VOUCHER */
         #pantallaExito {
             display: none;
-            animation: fadeIn 0.4s ease forwards;
+            animation: fadeIn 0.3s ease forwards;
         }
 
-        .ticket-box {
-            background: linear-gradient(180deg, rgba(10,17,34,0.9) 0%, rgba(5,8,20,0.9) 100%);
-            border: 1px dashed #2a3a55;
-            border-radius: 12px;
-            padding: 24px 20px;
+        .voucher-box {
+            background: rgba(4, 9, 20, 0.85);
+            border: 1px dashed #243b61;
+            border-radius: 14px;
+            padding: 20px 18px;
             text-align: center;
-            margin-bottom: 20px;
-            position: relative;
-            box-shadow: inset 0 0 20px rgba(0,0,0,0.5);
+            margin-bottom: 18px;
         }
 
-        .ticket-box::after {
-            content: 'SECURE PASS';
-            position: absolute;
-            bottom: 10px;
-            right: 15px;
-            font-size: 0.6rem;
-            color: rgba(0, 240, 255, 0.2);
-            font-family: 'Orbitron', sans-serif;
-            letter-spacing: 2px;
-            transform: rotate(-90deg);
-            transform-origin: right bottom;
-        }
-
-        .ticket-seal {
-            font-family: 'Orbitron', sans-serif;
+        .voucher-stamp {
             font-size: 2.2rem;
             font-weight: 900;
-            letter-spacing: 4px;
-            color: var(--accent);
-            text-shadow: 0 0 20px rgba(16, 185, 129, 0.6);
-            margin-bottom: 10px;
-        }
-
-        .ticket-info {
-            font-size: 0.9rem;
-            color: #cbd5e1;
-            margin-bottom: 16px;
-            line-height: 1.6;
-        }
-
-        .ticket-info strong {
-            color: var(--primary);
-            font-size: 1.05rem;
-        }
-
-        .deuda-banner {
-            background: rgba(239, 68, 68, 0.08);
-            border: 1px solid rgba(239, 68, 68, 0.3);
-            border-left: 4px solid var(--danger);
-            border-radius: 6px;
-            padding: 14px;
-            text-align: left;
-            margin-top: 15px;
-        }
-
-        .deuda-banner-title {
-            color: var(--danger);
-            font-family: 'Orbitron', sans-serif;
-            font-size: 0.75rem;
-            font-weight: 700;
-            letter-spacing: 1px;
+            letter-spacing: 3px;
+            color: #10b981;
+            text-shadow: 0 0 16px rgba(16, 185, 129, 0.4);
             margin-bottom: 6px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
         }
 
-        .deuda-banner-title::before {
-            content: '⚠️';
-            font-size: 1rem;
-        }
-
-        .deuda-banner-text {
-            font-size: 0.8rem;
-            color: #fecaca;
+        .voucher-details {
+            font-size: 0.88rem;
+            color: #cbd5e1;
+            margin-bottom: 14px;
             line-height: 1.5;
         }
 
-        /* Botón Whatsapp */
-        .btn-whatsapp {
+        .voucher-details strong {
+            color: #38bdf8;
+        }
+
+        .warning-notice {
+            background: rgba(239, 68, 68, 0.1);
+            border: 1px solid rgba(239, 68, 68, 0.3);
+            border-radius: 10px;
+            padding: 12px;
+            text-align: left;
+        }
+
+        .warning-notice-title {
+            color: #f87171;
+            font-size: 0.78rem;
+            font-weight: 800;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            margin-bottom: 4px;
+        }
+
+        .warning-notice-text {
+            font-size: 0.78rem;
+            color: #fecaca;
+            line-height: 1.35;
+        }
+
+        .btn-wa-action {
             display: flex;
             align-items: center;
             justify-content: center;
             gap: 8px;
             width: 100%;
             background: #25d366;
-            color: #042f1a;
+            color: #032d18;
             padding: 14px;
-            border-radius: 8px;
-            font-size: 0.9rem;
-            font-weight: 700;
-            font-family: 'Orbitron', sans-serif;
+            border-radius: 10px;
+            font-size: 0.95rem;
+            font-weight: 800;
             text-decoration: none;
             text-transform: uppercase;
-            letter-spacing: 1px;
+            letter-spacing: 0.5px;
             transition: all 0.2s ease;
-            box-shadow: 0 0 20px rgba(37, 211, 102, 0.3);
-            margin-bottom: 12px;
+            box-shadow: 0 8px 18px -4px rgba(37, 211, 102, 0.4);
+            margin-bottom: 10px;
         }
 
-        .btn-whatsapp:hover {
-            filter: brightness(1.15);
-            transform: scale(1.02);
-            box-shadow: 0 0 30px rgba(37, 211, 102, 0.5);
+        .btn-wa-action:hover {
+            filter: brightness(1.1);
+            transform: scale(1.01);
         }
 
-        .btn-reintentar {
+        .btn-reset {
             width: 100%;
-            background: transparent;
+            background: #1e293b;
             border: 1px solid #334155;
-            color: #94a3b8;
+            color: #cbd5e1;
             padding: 12px;
-            border-radius: 8px;
-            font-size: 0.8rem;
-            font-family: 'Orbitron', sans-serif;
+            border-radius: 10px;
+            font-size: 0.88rem;
             font-weight: 700;
-            letter-spacing: 1px;
             cursor: pointer;
             transition: all 0.2s ease;
-            text-transform: uppercase;
         }
 
-        .btn-reintentar:hover {
-            background: rgba(51, 65, 85, 0.3);
+        .btn-reset:hover {
+            background: #27354f;
             color: #fff;
-            border-color: #64748b;
         }
 
         @keyframes pulse {
-            0% { transform: scale(0.9); opacity: 0.8; box-shadow: 0 0 0 0 rgba(0, 240, 255, 0.7); }
-            50% { transform: scale(1.1); opacity: 1; box-shadow: 0 0 0 6px rgba(0, 240, 255, 0); }
-            100% { transform: scale(0.9); opacity: 0.8; box-shadow: 0 0 0 0 rgba(0, 240, 255, 0); }
-        }
-
-        @keyframes scan {
-            0% { transform: translateX(-100%); }
-            100% { transform: translateX(100%); }
+            0% { transform: scale(0.95); opacity: 0.8; }
+            50% { transform: scale(1.2); opacity: 1; }
+            100% { transform: scale(0.95); opacity: 0.8; }
         }
 
         @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(10px); }
+            from { opacity: 0; transform: translateY(6px); }
             to { opacity: 1; transform: translateY(0); }
         }
     </style>
 </head>
 <body>
-    <div class="terminal-wrapper">
-        <!-- VISTA FORMULARIO -->
+    <canvas id="bgCanvas"></canvas>
+
+    <div class="terminal-card">
         <div id="vistaFormulario">
-            <div class="brand-header">
-                <div class="status-pill">
-                    <span class="status-dot"></span>
-                    <span>SISTEMA EN LÍNEA // V.2026</span>
+            <div class="header-section">
+                <div class="status-badge">
+                    <span class="dot"></span>
+                    <span>NODO ACTIVO // V.2026</span>
                 </div>
                 <h1 class="brand-title">CIBERWARIIOR</h1>
-                <p class="brand-subtitle">Módulo-CARROÑERO-GOOD</p>
+                <p class="brand-sub">Protocolo de Asignación y Procesamiento</p>
             </div>
 
-            <form id="formulario" onsubmit="procesarInscripcion(event)">
+            <form id="registroForm" onsubmit="enviarDatos(event)">
                 <div class="form-group">
-                    <label class="field-label" for="codigo">CÓDIGO UNIVERSITARIO</label>
-                    <div class="input-box">
-                        <input type="text" id="codigo" maxlength="6" inputmode="numeric" placeholder="Ej: 261850" required oninput="filtrarCodigo(this)">
+                    <label for="codigo">Código Institucional</label>
+                    <div class="input-wrapper">
+                        <input type="text" id="codigo" maxlength="6" inputmode="numeric" placeholder="Ej: 211234" required oninput="limpiarNumeros(this)">
                     </div>
-                    <div class="input-hint">
-                        <span>[ REQUIERE 6 DÍGITOS ]</span>
-                        <span id="charCounter">0/6</span>
+                    <div class="field-info">
+                        <span>6 dígitos requeridos</span>
+                        <span id="contador">0/6</span>
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label class="field-label" for="password">CONTRASEÑA PORTAL</label>
-                    <div class="input-box">
-                        <input type="password" id="password" placeholder="••••••••" required minlength="4">
-                        <button type="button" class="pwd-toggle" onclick="togglePasswordVisibility()">VER</button>
+                    <label for="password">Contraseña de Acceso</label>
+                    <div class="input-wrapper">
+                        <input type="password" id="password" placeholder="Tu clave de ingreso" required>
+                        <button type="button" class="toggle-btn" onclick="togglePass()">VER</button>
                     </div>
-                    <div class="input-hint">
-                        <span>[ HANDSHAKE SSL DIRECTO ]</span>
+                    <div class="field-info">
+                        <span>Verificación por enlace cifrado SSL</span>
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label class="field-label" for="nombre">NOMBRE / ALIAS (OPCIONAL)</label>
-                    <div class="input-box">
-                        <input type="text" id="nombre" placeholder="Ej: Sebastian" autocomplete="off">
+                    <label for="nombre">Identificador / Alias (Opcional)</label>
+                    <div class="input-wrapper">
+                        <input type="text" id="nombre" placeholder="Ej: Sebastian">
                     </div>
                 </div>
 
@@ -757,54 +711,102 @@ def index():
                 </button>
             </form>
 
-            <div id="statusConsole" class="console-status"></div>
+            <div id="statusConsole" class="console-box"></div>
         </div>
 
-        <!-- VISTA ÉXITO / VOUCHER -->
         <div id="pantallaExito">
-            <div class="brand-header" style="margin-bottom: 15px;">
-                <div class="status-pill" style="background:rgba(16,185,129,0.1); border-color:rgba(16,185,129,0.4); color:var(--accent);">
-                    <span class="status-dot" style="background:var(--accent); box-shadow:0 0 10px var(--accent);"></span>
-                    <span>ACCESO CONCEDIDO</span>
+            <div class="header-section">
+                <div class="status-badge" style="background:rgba(16,185,129,0.1); border-color:rgba(16,185,129,0.3);">
+                    <span class="dot"></span>
+                    <span style="color:#34d399;">CERTIFICADO // CIBERWARIIOR</span>
                 </div>
             </div>
 
-            <div class="ticket-box">
-                <div class="ticket-seal">REGISTRADO</div>
-                <div class="ticket-info">
-                    ESTUDIANTE: <strong id="lblNombre">--</strong><br>
-                    CÓDIGO: <strong id="lblCodigo">--</strong>
+            <div class="voucher-box">
+                <div class="voucher-stamp">REGISTRADO</div>
+                <div class="voucher-details">
+                    Estudiante: <strong id="resNombre">--</strong><br>
+                    Identificador: <strong id="resCodigo">--</strong>
                 </div>
 
-                <div class="deuda-banner">
-                    <div class="deuda-banner-title">COMPROMISO DE PAGO OBLIGATORIO</div>
-                    <div class="deuda-banner-text">
-                        Mantienes una deuda de <strong>S/ 10.00</strong> por la gestión del sistema. El pago se efectúa <strong>antes o después de confirmada tu vacante</strong>. 
-                        <br><br>
-                        <strong style="color:#fff;">De no realizar el pago, tus datos serán eliminados del sistema, perderás tu reserva y estarás expuesto a la desmatriculación del semestre.</strong>
-                        <br><br>
-                        Envía el mensaje de WhatsApp para activar tu cupo de forma inmediata.
+                <div class="warning-notice">
+                    <div class="warning-notice-title">⚠️ AVISO DE CONFIRMACIÓN OBLIGATORIA</div>
+                    <div class="warning-notice-text">
+                        Existe un compromiso de pago de <strong>S/ 10.00</strong> por la gestión del sistema. El abono se realiza <strong>antes o después de confirmada la reserva</strong>. Es imprescindible enviar la confirmación inmediata a WhatsApp; de no validarse el registro, la solicitud será cancelada de la lista.
                     </div>
                 </div>
             </div>
 
-            <a href="#" id="btnWa" target="_blank" class="btn-whatsapp">
-                📲 ENVIAR CONFIRMACIÓN
+            <a href="#" id="linkWa" target="_blank" class="btn-wa-action">
+                📲 ENVIAR CONFIRMACIÓN A WHATSAPP
             </a>
 
-            <button onclick="registrarNuevo()" class="btn-reintentar">
+            <button onclick="nuevoRegistro()" class="btn-reset">
                 🔄 REGISTRAR A OTRA PERSONA
             </button>
         </div>
     </div>
 
     <script>
-        function filtrarCodigo(el) {
+        const canvas = document.getElementById('bgCanvas');
+        const ctx = canvas.getContext('2d');
+        let width, height, points = [];
+
+        function resize() {
+            width = canvas.width = window.innerWidth;
+            height = canvas.height = window.innerHeight;
+            points = [];
+            const count = Math.floor((width * height) / 22000);
+            for (let i = 0; i < count; i++) {
+                points.push({
+                    x: Math.random() * width,
+                    y: Math.random() * height,
+                    vx: (Math.random() - 0.5) * 0.4,
+                    vy: (Math.random() - 0.5) * 0.4
+                });
+            }
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        function draw() {
+            ctx.clearRect(0, 0, width, height);
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.04)';
+
+            for (let i = 0; i < points.length; i++) {
+                let p = points[i];
+                p.x += p.vx;
+                p.y += p.vy;
+
+                if (p.x < 0 || p.x > width) p.vx *= -1;
+                if (p.y < 0 || p.y > height) p.vy *= -1;
+
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, 1.5, 0, Math.PI * 2);
+                ctx.fill();
+
+                for (let j = i + 1; j < points.length; j++) {
+                    let p2 = points[j];
+                    let dist = Math.hypot(p.x - p2.x, p.y - p2.y);
+                    if (dist < 100) {
+                        ctx.beginPath();
+                        ctx.moveTo(p.x, p.y);
+                        ctx.lineTo(p2.x, p2.y);
+                        ctx.stroke();
+                    }
+                }
+            }
+            requestAnimationFrame(draw);
+        }
+        draw();
+
+        function limpiarNumeros(el) {
             el.value = el.value.replace(/[^0-9]/g, '');
-            document.getElementById('charCounter').innerText = `${el.value.length}/6`;
+            document.getElementById('contador').innerText = `${el.value.length}/6`;
         }
 
-        function togglePasswordVisibility() {
+        function togglePass() {
             const pwd = document.getElementById('password');
             const btn = event.target;
             if (pwd.type === 'password') {
@@ -816,21 +818,21 @@ def index():
             }
         }
 
-        async function procesarInscripcion(e) {
+        async function enviarDatos(e) {
             e.preventDefault();
             const btn = document.getElementById('btnSubmit');
             const consoleBox = document.getElementById('statusConsole');
             const codigo = document.getElementById('codigo').value.trim();
-            const password = document.getElementById('password').value.trim();
+            const password = document.getElementById('password').value;
             const nombre = document.getElementById('nombre').value.trim();
 
             if (codigo.length !== 6) {
-                lanzarAlerta('status-error', 'ERR_01: El código debe tener exactamente 6 dígitos.');
+                mostrarAlerta('status-error', 'El código debe contener exactamente 6 dígitos.');
                 return;
             }
 
             btn.disabled = true;
-            btn.innerText = 'AUTENTICANDO...';
+            btn.innerText = 'AUTENTICANDO CON SERVIDOR...';
             consoleBox.style.display = 'none';
 
             try {
@@ -843,47 +845,45 @@ def index():
                 const data = await res.json();
 
                 if (res.ok) {
-                    const mensajeWa = `Hola, ya me registré en el sistema de auto-reserva del comedor UNSAAC.%0A%0A` +
+                    const mensajeWa = `Hola CiberWariior, completé mi inscripción en el sistema.%0A%0A` +
                                       `📌 *Código:* ${data.codigo}%0A` +
-                                      `👤 *Estudiante:* ${data.nombre}%0A` +
+                                      `👤 *Identificador:* ${data.nombre}%0A` +
                                       `⚡ *ESTADO:* REGISTRADO%0A%0A` +
-                                      `Tengo presente la deuda de S/ ${data.costo} que abonaré antes o después de concretar la reserva. Adjunto esta confirmación para validar mi cupo y evitar sanciones.`;
+                                      `Confirmo el compromiso por el servicio de S/ ${data.costo} para asegurar la reserva. Envío este mensaje para validar mi cupo en la lista.`;
 
                     const linkWhatsapp = `https://wa.me/${data.telefono_wa}?text=${mensajeWa}`;
 
-                    // Intento de apertura automática
                     window.open(linkWhatsapp, '_blank');
 
-                    // Despliegue de credencial
-                    document.getElementById('lblNombre').innerText = data.nombre;
-                    document.getElementById('lblCodigo').innerText = data.codigo;
-                    document.getElementById('btnWa').href = linkWhatsapp;
+                    document.getElementById('resNombre').innerText = data.nombre;
+                    document.getElementById('resCodigo').innerText = data.codigo;
+                    document.getElementById('linkWa').href = linkWhatsapp;
 
                     document.getElementById('vistaFormulario').style.display = 'none';
                     document.getElementById('pantallaExito').style.display = 'block';
                 } else if (res.status === 400 && data.detail && data.detail.includes('ya se encuentra cargado')) {
-                    lanzarAlerta('status-warn', `ERR_02: ${data.detail}`);
+                    mostrarAlerta('status-warn', `⚠️ ${data.detail}`);
                 } else {
-                    lanzarAlerta('status-error', `ERR_03: ${data.detail || 'Fallo al autenticar credenciales.'}`);
+                    mostrarAlerta('status-error', `❌ ${data.detail || 'Fallo de autenticación.'}`);
                 }
             } catch (err) {
-                lanzarAlerta('status-error', 'ERR_04: Error de comunicación con los nodos del servidor.');
+                mostrarAlerta('status-error', '❌ Error de comunicación con los nodos centrales.');
             } finally {
                 btn.disabled = false;
                 btn.innerText = 'VERIFICAR Y REGISTRAR';
             }
         }
 
-        function lanzarAlerta(clase, texto) {
+        function mostrarAlerta(clase, texto) {
             const consoleBox = document.getElementById('statusConsole');
-            consoleBox.className = `console-status ${clase}`;
+            consoleBox.className = `console-box ${clase}`;
             consoleBox.innerText = texto;
             consoleBox.style.display = 'block';
         }
 
-        function registrarNuevo() {
-            document.getElementById('formulario').reset();
-            document.getElementById('charCounter').innerText = '0/6';
+        function nuevoRegistro() {
+            document.getElementById('registroForm').reset();
+            document.getElementById('contador').innerText = '0/6';
             document.getElementById('pantallaExito').style.display = 'none';
             document.getElementById('vistaFormulario').style.display = 'block';
         }
@@ -895,5 +895,5 @@ def index():
 
 if __name__ == "__main__":
     puerto = int(os.environ.get("PORT", 8080))
-    print(f"Servidor CiberWariior iniciado en puerto {puerto}")
+    print(f"Terminal CiberWariior activo en puerto {puerto}")
     uvicorn.run("registro_web:app", host="0.0.0.0", port=puerto)
