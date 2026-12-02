@@ -14,13 +14,16 @@ RUTA_CSV = Path(__file__).resolve().parent / "usuarios.csv"
 LOCK_CSV = threading.Lock()
 API_AUTH = "https://ccsvc1.unsaac.edu.pe:8000/api"
 
-# === CONFIGURA AQUÍ TU NÚMERO DE WHATSAPP (código de país 51 + 9 dígitos) ===
-NUMERO_WHATSAPP = "51943069184"  # <-- REEMPLAZA ESTO CON TU CELULAR REAL
+# ==============================================================================
+# CONFIGURA AQUÍ TU NÚMERO DE WHATSAPP (Código de Perú 51 + tus 9 dígitos)
+# Ejemplo: "51984123456"
+# ==============================================================================
+NUMERO_WHATSAPP = "51999999999" 
 COSTO_SERVICIO = "10.00"
 
 
 def inicializar_csv():
-    """Asegura que usuarios.csv exista con la cabecera correcta."""
+    """Asegura que usuarios.csv exista con cabecera."""
     if not RUTA_CSV.exists() or RUTA_CSV.stat().st_size == 0:
         with open(RUTA_CSV, "w", encoding="utf-8", newline="") as f:
             f.write("codigo,password,nombre\n")
@@ -30,7 +33,7 @@ inicializar_csv()
 
 
 def obtener_codigos_registrados() -> set[str]:
-    """Lee todos los códigos ya registrados en el CSV."""
+    """Lee todos los códigos ya guardados en el CSV."""
     if not RUTA_CSV.exists():
         return set()
     codigos = set()
@@ -46,7 +49,7 @@ def obtener_codigos_registrados() -> set[str]:
 
 
 async def verificar_credenciales_unsaac(codigo: str, password: str) -> tuple[bool, str]:
-    """Consulta la API oficial de la UNSAAC para validar usuario y contraseña."""
+    """Consulta la API de la UNSAAC para certificar el acceso."""
     try:
         async with httpx.AsyncClient(timeout=7.0, verify=False) as client:
             r = await client.post(
@@ -57,13 +60,13 @@ async def verificar_credenciales_unsaac(codigo: str, password: str) -> tuple[boo
                 data = r.json()
                 if data.get("token") or data.get("tokenJwt"):
                     return True, "Credenciales válidas"
-                return False, "El portal no entregó un token de acceso válido."
+                return False, "El portal no entregó un token válido."
             elif r.status_code in (400, 401, 403):
                 return False, "Código o contraseña incorrectos en el portal UNSAAC."
             elif r.status_code == 429:
-                return False, "El portal UNSAAC está saturado temporalmente. Intenta en 1 minuto."
+                return False, "Portal saturado temporalmente. Intenta en 1 minuto."
             else:
-                return False, f"Respuesta inesperada de la universidad (HTTP {r.status_code})."
+                return False, f"Respuesta inesperada del portal (HTTP {r.status_code})."
     except httpx.TimeoutException:
         return False, "El servidor de la UNSAAC tardó demasiado en responder."
     except Exception as e:
@@ -72,15 +75,15 @@ async def verificar_credenciales_unsaac(codigo: str, password: str) -> tuple[boo
 
 class SolicitudRegistro(BaseModel):
     codigo: str = Field(..., description="Código de 6 dígitos")
-    password: str = Field(..., min_length=5, description="Contraseña del portal")
-    nombre: str = Field(default="", description="Nombre o apodo del alumno")
+    password: str = Field(..., min_length=5, description="Contraseña")
+    nombre: str = Field(default="", description="Nombre del alumno")
 
     @field_validator("codigo")
     @classmethod
     def validar_codigo(cls, v: str) -> str:
         v = v.strip()
         if not v.isdigit() or len(v) != 6:
-            raise ValueError("El código institucional debe tener exactamente 6 dígitos numéricos.")
+            raise ValueError("El código institucional debe tener exactamente 6 dígitos.")
         return v
 
     @field_validator("password")
@@ -110,14 +113,14 @@ async def registrar_usuario(datos: SolicitudRegistro):
         inicializar_csv()
         codigos_existentes = obtener_codigos_registrados()
 
-    # 1. Comprobar duplicado
+    # 1. Comprobar si ya existe
     if datos.codigo in codigos_existentes:
         raise HTTPException(
             status_code=400,
             detail=f"El código {datos.codigo} ya se encuentra registrado en el sistema.",
         )
 
-    # 2. Verificación con la UNSAAC
+    # 2. Validación con UNSAAC
     valido, mensaje_error = await verificar_credenciales_unsaac(datos.codigo, datos.password)
     if not valido:
         raise HTTPException(
@@ -125,7 +128,7 @@ async def registrar_usuario(datos: SolicitudRegistro):
             detail=f"Verificación fallida: {mensaje_error}",
         )
 
-    # 3. Guardar en usuarios.csv
+    # 3. Guardar en CSV
     with LOCK_CSV:
         nombre_final = datos.nombre if datos.nombre else f"Alumno_{datos.codigo}"
         with open(RUTA_CSV, "a", encoding="utf-8", newline="") as f:
@@ -133,7 +136,6 @@ async def registrar_usuario(datos: SolicitudRegistro):
 
     return {
         "ok": True,
-        "mensaje": f"¡Credenciales validadas con la UNSAAC!",
         "codigo": datos.codigo,
         "nombre": nombre_final,
         "telefono_wa": NUMERO_WHATSAPP,
@@ -143,7 +145,6 @@ async def registrar_usuario(datos: SolicitudRegistro):
 
 @app.post("/api/eliminar")
 async def eliminar_usuario(datos: SolicitudEliminar):
-    """Elimina a un alumno del CSV por su código."""
     codigo = datos.codigo.strip()
     with LOCK_CSV:
         if not RUTA_CSV.exists():
@@ -176,7 +177,6 @@ async def eliminar_usuario(datos: SolicitudEliminar):
 
 @app.get("/descargar-csv")
 def descargar_csv():
-    """Descarga el archivo usuarios.csv."""
     if not RUTA_CSV.exists():
         raise HTTPException(status_code=404, detail="Archivo usuarios.csv no encontrado.")
     return FileResponse(
@@ -208,7 +208,7 @@ def ver_usuarios():
                 <td style='padding: 10px; border-bottom: 1px solid #334155; font-weight: 600; color: #38bdf8;'>{codigo}</td>
                 <td style='padding: 10px; border-bottom: 1px solid #334155; color: #cbd5e1;'>{nombre}</td>
                 <td style='padding: 10px; border-bottom: 1px solid #334155; text-align: center;'>
-                    <button onclick="eliminarAlumno('{codigo}')" style="background:#ef4444; color:#fff; border:none; padding:6px 10px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight:bold;">🗑️ Eliminar</button>
+                    <button onclick="eliminarAlumno('{codigo}')" style="background:#ef4444; color:#fff; border:none; padding:6px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; font-weight:bold;">🗑️ Eliminar</button>
                 </td>
             </tr>
             """
@@ -243,7 +243,7 @@ def ver_usuarios():
         <div class="container">
             <div class="header">
                 <h1>Control de Alumnos Registrados</h1>
-                <span class="badge" id="lblTotal">Total: {total}</span>
+                <span class="badge">Total: {total}</span>
             </div>
             <table>
                 <thead>
@@ -254,7 +254,7 @@ def ver_usuarios():
                         <th style="width: 90px; text-align:center;">Acción</th>
                     </tr>
                 </thead>
-                <tbody id="cuerpoTabla">
+                <tbody>
                     {filas_html if total > 0 else '<tr><td colspan="4" style="text-align:center; padding:20px; color:#64748b;">No hay alumnos registrados aún.</td></tr>'}
                 </tbody>
             </table>
@@ -266,7 +266,7 @@ def ver_usuarios():
 
         <script>
             async function eliminarAlumno(codigo) {{
-                if (!confirm(`¿Estás seguro de que deseas ELIMINAR el código ${{codigo}}? Esta acción no se puede deshacer.`)) {{
+                if (!confirm(`¿Estás seguro de que deseas ELIMINAR al alumno con código ${{codigo}}?`)) {{
                     return;
                 }}
 
@@ -286,7 +286,7 @@ def ver_usuarios():
                         alert(`❌ ${{data.detail || 'Error al eliminar'}}`);
                     }}
                 }} catch (e) {{
-                    alert('❌ Error de comunicación con el servidor.');
+                    alert('❌ Error de comunicación.');
                 }}
             }}
         </script>
@@ -359,6 +359,7 @@ def index():
         }
         .toggle-pwd:hover { color: #f8fafc; }
         .hint { font-size: 0.75rem; color: #64748b; margin-top: 0.3rem; display: flex; justify-content: space-between; }
+        
         button.btn-submit {
             width: 100%;
             background: linear-gradient(135deg, #e11d48, #be123c);
@@ -378,6 +379,7 @@ def index():
             filter: brightness(1.1);
         }
         button.btn-submit:disabled { opacity: 0.6; cursor: not-allowed; }
+        
         .alert {
             margin-top: 1.2rem;
             padding: 0.9rem;
@@ -389,84 +391,117 @@ def index():
         .alert-warning { background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; }
         .alert-error { background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); color: #f87171; }
         
-        /* Modal de confirmación de WhatsApp */
-        .confirm-box {
+        /* Pantalla de Éxito / Estado */
+        #pantallaExito {
             display: none;
-            background: #022c22;
-            border: 2px solid #10b981;
-            border-radius: 12px;
-            padding: 1.2rem;
-            margin-top: 1.2rem;
+            text-align: center;
             animation: fadeIn 0.3s ease;
         }
-        .confirm-box h3 { color: #34d399; font-size: 1.1rem; margin-bottom: 0.5rem; text-align: center; }
-        .confirm-box p { font-size: 0.85rem; color: #a7f3d0; line-height: 1.4; margin-bottom: 0.8rem; }
-        .warning-text { background: rgba(239, 68, 68, 0.2); border-left: 3px solid #ef4444; padding: 8px; border-radius: 4px; font-size: 0.8rem; color: #fca5a5; margin-bottom: 12px; }
-        .btn-wa {
+        .banner-registrado {
+            font-size: 2.2rem;
+            font-weight: 900;
+            color: #10b981;
+            letter-spacing: 2px;
+            margin: 10px 0;
+            text-shadow: 0 0 15px rgba(16, 185, 129, 0.4);
+        }
+        .deuda-card {
+            background: rgba(239, 68, 68, 0.15);
+            border: 1px solid rgba(239, 68, 68, 0.4);
+            border-radius: 12px;
+            padding: 16px;
+            margin: 18px 0;
+            text-align: left;
+            line-height: 1.5;
+        }
+        .deuda-card h4 { color: #f87171; font-size: 1rem; margin-bottom: 6px; }
+        .deuda-card p { font-size: 0.88rem; color: #fecaca; }
+        .btn-wa-reenviar {
             display: block;
-            width: 100%;
             background: #25d366;
             color: #075e54;
-            text-align: center;
             padding: 12px;
             border-radius: 10px;
             font-weight: 800;
             font-size: 0.95rem;
             text-decoration: none;
-            transition: 0.2s;
-            box-shadow: 0 4px 12px rgba(37, 211, 102, 0.4);
+            margin-bottom: 12px;
+            box-shadow: 0 4px 12px rgba(37, 211, 102, 0.3);
         }
-        .btn-wa:hover { filter: brightness(1.1); transform: scale(1.02); }
-        @keyframes fadeIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
+        .btn-otro {
+            display: block;
+            width: 100%;
+            background: #334155;
+            color: #f8fafc;
+            border: none;
+            padding: 12px;
+            border-radius: 10px;
+            font-weight: 700;
+            font-size: 0.95rem;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+        .btn-otro:hover { background: #475569; }
+        @keyframes fadeIn { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: scale(1); } }
     </style>
 </head>
 <body>
     <div class="card">
-        <div class="header">
-            <span class="badge">UNSAAC 2025 • Validación Real</span>
-            <h1>Registro Comedor</h1>
-            <p class="sub">Tus credenciales se verificarán con el portal antes de guardar</p>
+        <!-- VISTA 1: FORMULARIO -->
+        <div id="vistaFormulario">
+            <div class="header">
+                <span class="badge">UNSAAC 2025 • Validación Real</span>
+                <h1>Registro Comedor</h1>
+                <p class="sub">Tus credenciales se verificarán con el portal antes de guardar</p>
+            </div>
+
+            <form id="formRegistro" onsubmit="enviarRegistro(event)">
+                <div class="form-group">
+                    <label for="codigo">Código Institucional</label>
+                    <div class="input-wrapper">
+                        <input type="text" id="codigo" maxlength="6" placeholder="Ej. 261850" required oninput="limitarNumeros(this)">
+                    </div>
+                    <div class="hint">
+                        <span>Debe tener 6 números</span>
+                        <span id="charCount">0/6</span>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="password">Contraseña del Portal</label>
+                    <div class="input-wrapper">
+                        <input type="password" id="password" placeholder="Tu contraseña de la intranet" required minlength="5">
+                        <button type="button" class="toggle-pwd" onclick="togglePassword()">Ver</button>
+                    </div>
+                    <div class="hint"><span>La misma que usas en el portal</span></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="nombre">Nombre (Opcional)</label>
+                    <input type="text" id="nombre" placeholder="Ej. Sebastian">
+                </div>
+
+                <button type="submit" id="btnSubmit" class="btn-submit">Verificar y Registrar</button>
+            </form>
+
+            <div id="alertBox" class="alert"></div>
         </div>
 
-        <form id="formRegistro" onsubmit="enviarRegistro(event)">
-            <div class="form-group">
-                <label for="codigo">Código Institucional</label>
-                <div class="input-wrapper">
-                    <input type="text" id="codigo" maxlength="6" placeholder="Ej. 261850" required oninput="limitarNumeros(this)">
-                </div>
-                <div class="hint">
-                    <span>Debe tener 6 números</span>
-                    <span id="charCount">0/6</span>
-                </div>
+        <!-- VISTA 2: PANTALLA DE ÉXITO Y REGISTRADO -->
+        <div id="pantallaExito">
+            <div class="badge" style="background:rgba(16,185,129,0.2); color:#34d399;">✅ Verificación Exitosa</div>
+            <div class="banner-registrado">REGISTRADO</div>
+            
+            <p style="font-size: 0.9rem; color: #94a3b8;" id="datosAlumnoConfirmado"></p>
+
+            <div class="deuda-card">
+                <h4>⚠️ AVISO DE PAGO OBLIGATORIO</h4>
+                <p>Tienes una deuda de <strong>S/ 10.00</strong> por el servicio del bot. Debes realizar el pago <strong>antes o después de haber logrado la reserva</strong>.</p>
+                <p style="margin-top: 6px; font-size: 0.8rem; color:#cbd5e1;">Tu confirmación fue enviada por WhatsApp para asegurar tu cupo.</p>
             </div>
 
-            <div class="form-group">
-                <label for="password">Contraseña del Portal</label>
-                <div class="input-wrapper">
-                    <input type="password" id="password" placeholder="Tu contraseña de la intranet" required minlength="5">
-                    <button type="button" class="toggle-pwd" onclick="togglePassword()">Ver</button>
-                </div>
-                <div class="hint"><span>La misma que usas en el portal</span></div>
-            </div>
-
-            <div class="form-group">
-                <label for="nombre">Nombre (Opcional)</label>
-                <input type="text" id="nombre" placeholder="Ej. Sebastian">
-            </div>
-
-            <button type="submit" id="btnSubmit" class="btn-submit">Verificar y Registrar</button>
-        </form>
-
-        <div id="alertBox" class="alert"></div>
-
-        <!-- Caja de confirmación WhatsApp -->
-        <div id="confirmBox" class="confirm-box">
-            <h3>✅ Datos Verificados con Éxito</h3>
-            <p>Tus datos han sido pre-registrados en el bot. Para <strong>asegurar y activar tu cupo</strong>, es <strong>OBLIGATORIO</strong> enviar la confirmación inmediata por WhatsApp.</p>
-            <div class="warning-text">
-                ⚠️ <strong>ATENCIÓN:</strong> El servicio tiene un costo de <strong>S/ 10.00</strong>. Si no completas el envío de confirmación y el comprobante, tus credenciales serán dadas de baja del sistema automáticamente.
-            </div>
-            <a href="#" id="linkWa" target="_blank" class="btn-wa">📲 Enviar Confirmación por WhatsApp</a>
+            <a href="#" id="linkWaReenviar" target="_blank" class="btn-wa-reenviar">📲 Abrir WhatsApp de nuevo</a>
+            <button onclick="volverARegistrar()" class="btn-otro">🔄 Registrar a otra persona</button>
         </div>
     </div>
 
@@ -492,7 +527,6 @@ def index():
             e.preventDefault();
             const btn = document.getElementById('btnSubmit');
             const alertBox = document.getElementById('alertBox');
-            const confirmBox = document.getElementById('confirmBox');
             const codigo = document.getElementById('codigo').value.trim();
             const password = document.getElementById('password').value.trim();
             const nombre = document.getElementById('nombre').value.trim();
@@ -503,9 +537,8 @@ def index():
             }
 
             btn.disabled = true;
-            btn.innerText = 'Verificando con la UNSAAC...';
+            btn.innerText = 'Validando con la UNSAAC...';
             alertBox.style.display = 'none';
-            confirmBox.style.display = 'none';
 
             try {
                 const res = await fetch('/api/registrar', {
@@ -517,20 +550,24 @@ def index():
                 const data = await res.json();
 
                 if (res.ok) {
-                    // Ocultar formulario para evitar duplicados
-                    document.getElementById('formRegistro').style.display = 'none';
-                    
-                    // Armar mensaje para WhatsApp
-                    const mensajeWa = `Hola, ya completé mi registro en el sistema de auto-reserva del comedor UNSAAC.%0A%0A` +
+                    // Armar mensaje directo para WhatsApp
+                    const mensajeWa = `Hola, ya me registré en el sistema de auto-reserva del comedor UNSAAC.%0A%0A` +
                                       `📌 *Código:* ${data.codigo}%0A` +
-                                      `👤 *Nombre:* ${data.nombre}%0A` +
-                                      `💰 *Monto acordado:* S/ ${data.costo}%0A%0A` +
-                                      `Estoy consciente de que debo enviar este mensaje de confirmación y el comprobante de pago de S/ 10.00; de lo contrario, mi registro será anulado y eliminado del sistema.`;
+                                      `👤 *Alumno:* ${data.nombre}%0A` +
+                                      `✅ *ESTADO:* REGISTRADO%0A%0A` +
+                                      `Tengo una deuda de S/ ${data.costo} que me comprometo a pagar antes o después de lograr la reserva. Envío esta confirmación para validar mi cupo.`;
                     
                     const urlWa = `https://wa.me/${data.telefono_wa}?text=${mensajeWa}`;
-                    
-                    document.getElementById('linkWa').href = urlWa;
-                    confirmBox.style.display = 'block';
+
+                    // 1. Abrir WhatsApp automáticamente en una pestaña/app
+                    window.open(urlWa, '_blank');
+
+                    // 2. Cambiar la vista de la página a REGISTRADO
+                    document.getElementById('vistaFormulario').style.display = 'none';
+                    document.getElementById('datosAlumnoConfirmado').innerText = `Alumno: ${data.nombre} | Código: ${data.codigo}`;
+                    document.getElementById('linkWaReenviar').href = urlWa;
+                    document.getElementById('pantallaExito').style.display = 'block';
+
                 } else if (res.status === 400 && data.detail && data.detail.includes('ya se encuentra registrado')) {
                     mostrarAlerta('warning', `⚠️ ${data.detail}`);
                 } else if (res.status === 401) {
@@ -551,6 +588,14 @@ def index():
             alertBox.className = `alert alert-${tipo}`;
             alertBox.innerText = mensaje;
             alertBox.style.display = 'block';
+        }
+
+        // Permite registrar a otra persona volviendo a la pantalla inicial
+        function volverARegistrar() {
+            document.getElementById('formRegistro').reset();
+            document.getElementById('charCount').innerText = '0/6';
+            document.getElementById('pantallaExito').style.display = 'none';
+            document.getElementById('vistaFormulario').style.display = 'block';
         }
     </script>
 </body>
