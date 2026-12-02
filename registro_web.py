@@ -12,22 +12,26 @@ app = FastAPI(title="CiberWariior - Terminal Supabase Core")
 API_AUTH = "https://ccsvc1.unsaac.edu.pe:8000/api"
 
 # ==============================================================================
-# PEGA AQUÍ TUS DATOS DE SUPABASE (PASO 3.1)
+# PEGA AQUÍ TUS DATOS DE SUPABASE
 # ==============================================================================
-SUPABASE_URL = "https://itmlzaufbcsanlmrfquo.supabase.co/rest/v1/"  # Tu Project URL
-SUPABASE_KEY = "sb_publishable_dddOMY-Am9HBDyitMxylpw_Bvfcxp5G"             # Tu anon public key
+SUPABASE_URL = "https://sb_publishable_dddOMY-Am9HBDyitMxylpw_Bvfcxp5G.supabase.co"  # Tu Project URL
+SUPABASE_KEY = "https://itmlzaufbcsanlmrfquo.supabase.co/rest/v1/"                     # Tu clave (sb_publishable_... o sb_secret_...)
 
 # Configuración CiberWariior
-NUMERO_WHATSAPP = "51943069184"  # Reemplaza con tu celular real (51 + 9 dígitos)
+NUMERO_WHATSAPP = "51943069184"  # Tu número con prefijo 51
 COSTO_SERVICIO = "10.00"
 
-# Cabeceras para conectar con Supabase
-HEADERS_SUPABASE = {
-    "apikey": SUPABASE_KEY,
-    "Authorization": f"Bearer {SUPABASE_KEY}",
-    "Content-Type": "application/json",
-    "Prefer": "return=representation"
-}
+
+def obtener_headers_supabase():
+    """Genera las cabeceras compatibles con claves nuevas y heredadas."""
+    headers = {
+        "apikey": SUPABASE_KEY.strip(),
+        "Content-Type": "application/json",
+        "Prefer": "return=representation"
+    }
+    # Solo agregar Authorization si es JWT o secret
+    headers["Authorization"] = f"Bearer {SUPABASE_KEY.strip()}"
+    return headers
 
 
 # ==========================
@@ -35,11 +39,10 @@ HEADERS_SUPABASE = {
 # ==========================
 
 async def obtener_alumnos_supabase() -> list[dict]:
-    """Descarga todos los alumnos registrados desde Supabase."""
-    url = f"{SUPABASE_URL}/rest/v1/usuarios?select=codigo,password,nombre"
+    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/usuarios?select=codigo,password,nombre"
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
-            r = await client.get(url, headers=HEADERS_SUPABASE)
+            r = await client.get(url, headers=obtener_headers_supabase())
             if r.status_code == 200:
                 return r.json()
     except Exception as e:
@@ -48,11 +51,10 @@ async def obtener_alumnos_supabase() -> list[dict]:
 
 
 async def alumno_existe_en_supabase(codigo: str) -> bool:
-    """Verifica en milisegundos si un código ya está registrado."""
-    url = f"{SUPABASE_URL}/rest/v1/usuarios?codigo=eq.{codigo}&select=codigo"
+    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/usuarios?codigo=eq.{codigo}&select=codigo"
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
-            r = await client.get(url, headers=HEADERS_SUPABASE)
+            r = await client.get(url, headers=obtener_headers_supabase())
             if r.status_code == 200:
                 data = r.json()
                 return len(data) > 0
@@ -61,29 +63,28 @@ async def alumno_existe_en_supabase(codigo: str) -> bool:
     return False
 
 
-async def guardar_alumno_supabase(codigo: str, password: str, nombre: str) -> bool:
-    """Inserta al nuevo alumno en la base de datos de Supabase."""
-    url = f"{SUPABASE_URL}/rest/v1/usuarios"
+async def guardar_alumno_supabase(codigo: str, password: str, nombre: str) -> tuple[bool, str]:
+    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/usuarios"
     payload = {
-        "codigo": codigo,
-        "password": password,
-        "nombre": nombre
+        "codigo": str(codigo).strip(),
+        "password": str(password),
+        "nombre": str(nombre).strip()
     }
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
-            r = await client.post(url, json=payload, headers=HEADERS_SUPABASE)
-            return r.status_code in (200, 201)
+            r = await client.post(url, json=payload, headers=obtener_headers_supabase())
+            if r.status_code in (200, 201):
+                return True, ""
+            return False, f"Supabase HTTP {r.status_code}: {r.text}"
     except Exception as e:
-        print(f"Error guardando en Supabase: {e}")
-        return False
+        return False, f"Excepción de conexión: {type(e).__name__}"
 
 
 async def eliminar_alumno_supabase(codigo: str) -> bool:
-    """Elimina al alumno de Supabase por su código."""
-    url = f"{SUPABASE_URL}/rest/v1/usuarios?codigo=eq.{codigo}"
+    url = f"{SUPABASE_URL.rstrip('/')}/rest/v1/usuarios?codigo=eq.{codigo}"
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
-            r = await client.delete(url, headers=HEADERS_SUPABASE)
+            r = await client.delete(url, headers=obtener_headers_supabase())
             return r.status_code in (200, 204)
     except Exception as e:
         print(f"Error eliminando de Supabase: {e}")
@@ -151,7 +152,7 @@ class SolicitudEliminar(BaseModel):
 
 @app.post("/api/registrar")
 async def registrar_usuario(datos: SolicitudRegistro):
-    # 1. Comprobar si ya existe en Supabase
+    # 1. Comprobar duplicado
     if await alumno_existe_en_supabase(datos.codigo):
         raise HTTPException(
             status_code=400,
@@ -168,11 +169,11 @@ async def registrar_usuario(datos: SolicitudRegistro):
 
     # 3. Guardar en Supabase
     nombre_final = datos.nombre if datos.nombre else f"Alumno_{datos.codigo}"
-    guardado = await guardar_alumno_supabase(datos.codigo, datos.password, nombre_final)
+    guardado, err_msg = await guardar_alumno_supabase(datos.codigo, datos.password, nombre_final)
     if not guardado:
         raise HTTPException(
             status_code=500,
-            detail="Error al sincronizar con la base de datos Supabase.",
+            detail=f"Error en Supabase: {err_msg}",
         )
 
     return {
@@ -215,7 +216,6 @@ async def descargar_csv():
 
 @app.get("/ver", response_class=HTMLResponse)
 async def ver_usuarios():
-    """Panel de administración CiberWariior conectado a Supabase."""
     alumnos = await obtener_alumnos_supabase()
     total = len(alumnos)
 
