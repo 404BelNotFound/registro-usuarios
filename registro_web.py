@@ -9,6 +9,7 @@ import uvicorn
 
 app = FastAPI(title="CiberWariior - Terminal Supabase Core")
 
+
 API_AUTH = "https://ccsvc1.unsaac.edu.pe:8000/api"
 
 # ==============================================================================
