@@ -18,7 +18,7 @@ API_AUTH = "https://ccsvc1.unsaac.edu.pe:8000/api"
 # CONFIGURA AQUÍ TU NÚMERO DE WHATSAPP (Código de Perú 51 + tus 9 dígitos)
 # Ejemplo: "51984123456"
 # ==============================================================================
-NUMERO_WHATSAPP = "51999999999" 
+NUMERO_WHATSAPP = "51943069184" 
 COSTO_SERVICIO = "10.00"
 
 
