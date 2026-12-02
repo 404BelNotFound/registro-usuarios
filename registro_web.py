@@ -719,7 +719,7 @@ def index():
                     <span>SISTEMA EN LÍNEA // V.2026</span>
                 </div>
                 <h1 class="brand-title">CIBERWARIIOR</h1>
-                <p class="brand-subtitle">Módulo de Autoreserva UNSAAC</p>
+                <p class="brand-subtitle">Módulo-CARROÑERO-GOOD</p>
             </div>
 
             <form id="formulario" onsubmit="procesarInscripcion(event)">
